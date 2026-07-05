@@ -46,6 +46,25 @@ assert.ok(
   "Res. must use the leading interval gap.",
 );
 assert.ok(
+  html.includes('id="resourcePalette"') &&
+    html.includes('id="resourceReport"'),
+  "Resource controls and report must live outside the schedule table.",
+);
+assert.ok(
+  html.includes("if(isResourceMode()){") ||
+    html.includes("if(isResourceMode())"),
+  "The existing Res. row must be conditionally reused in resource mode.",
+);
+assert.ok(
+  html.includes("const solutionResourceTimeline = solution.resourceTimeline || Array(getSlotCount(horizon)).fill(null);") &&
+    html.includes("const conflictByTime = groupConflictsByTime(solution.conflicts || []);"),
+  "Initial render must guard legacy solutions that have no resource fields.",
+);
+assert.ok(
+  !html.includes('<tr class="new-resource-row">'),
+  "Resource mode must not add a second resource row.",
+);
+assert.ok(
   html.includes('html += `<tr><td class="leftlabel">#tic</td>${leadGap()}'),
   "#tic must use the leading interval gap.",
 );
@@ -95,8 +114,12 @@ assert.ok(
   "Time markers need a gray line cutout.",
 );
 assert.ok(
-  html.includes('text = `<span class="instant-marker event-marker">${taskNo}</span>`;'),
-  "Initial execution numbers must use the shared instant-boundary marker.",
+  html.includes("function getDeadlineCellMarker("),
+  "Deadline cell rendering must use a dedicated precedence helper.",
+);
+assert.ok(
+  html.includes('text = `<span class="instant-marker event-marker">${marker.text}</span>`;'),
+  "Deadline cell rendering must still emit shared instant-boundary markers.",
 );
 assert.ok(
   html.includes(".instant-marker.event-marker{"),
@@ -133,6 +156,19 @@ assert.ok(
   html.includes('text = `<span class="instant-marker event-marker">R${rJob.jobNo}${reqMark.has(key) ? "!" : ""}</span>`;') &&
     html.includes('text = `<span class="instant-marker event-marker">!</span>`;'),
   "Req markers must use !, matching deadline marker behavior.",
+);
+assert.ok(
+  html.includes('data-resource-time="${t}" onclick="toggleResource(${t})"'),
+  "Every rendered RMS-resource cell must receive the resource edit handler.",
+);
+assert.ok(
+  html.includes('data-cpu-time="${t}" onclick="toggleCpu(${t})" onkeydown="handleCpuKey(event, ${t})"'),
+  "Every rendered CPU cell must receive click and keyboard handlers.",
+);
+assert.ok(
+  !html.includes('html += cell("", "resource");') &&
+    !html.includes('html += cell("", "cpu");'),
+  "CPU and resource rendering must not reserve a blank terminal cell.",
 );
 assert.ok(
   html.includes(".schedule .tick,\n    .schedule .cpu,\n    .schedule .timeindex,\n    .schedule .axis,"),

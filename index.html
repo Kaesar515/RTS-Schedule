@@ -106,6 +106,25 @@
     text-align:center;
   }
 
+  .resource-palette{
+    display:flex;
+    align-items:center;
+    gap:4px;
+    margin:0 0 6px;
+    font-weight:700;
+  }
+
+  .resource-palette button{
+    min-width:34px;
+    margin:0;
+    padding:4px 8px;
+  }
+
+  .resource-palette button.selected{
+    outline:2px solid #111;
+    outline-offset:-2px;
+  }
+
   .button-row{
     margin-top:6px;
     padding-top:6px;
@@ -245,13 +264,26 @@
     height:var(--schedule-row-height);
   }
 
+  .schedule .resource{
+    background:#fff;
+    font-size:13px;
+    height:var(--schedule-row-height);
+  }
+
   .schedule .cpu.editable{
     cursor:pointer;
     user-select:text;
   }
 
+  .schedule .resource.editable{
+    cursor:pointer;
+    user-select:text;
+  }
+
   .schedule .cpu.editable:hover,
-  .schedule .cpu.editable:focus{
+  .schedule .cpu.editable:focus,
+  .schedule .resource.editable:hover,
+  .schedule .resource.editable:focus{
     outline:2px solid #222;
     outline-offset:-2px;
   }
@@ -344,6 +376,11 @@
 
   .correct{
     outline:3px solid var(--good) !important;
+    outline-offset:-3px;
+  }
+
+  .schedule .resource.conflict{
+    outline:3px solid var(--bad);
     outline-offset:-3px;
   }
 
@@ -454,6 +491,29 @@
     height:850px;
   }
 
+  .resource-report{
+    max-width:1180px;
+    margin-top:8px;
+    padding:8px 10px;
+    border:1px solid #aaa;
+    background:#f7f7f7;
+    line-height:1.4;
+  }
+
+  .resource-report h2{
+    margin:0 0 5px;
+    font-size:15px;
+  }
+
+  .resource-report p{
+    margin:3px 0;
+  }
+
+  .resource-report ul{
+    margin:3px 0 3px 20px;
+    padding:0;
+  }
+
   .hidden-controls .controls,
   .hidden-controls h1,
   .hidden-controls .help,
@@ -530,7 +590,8 @@
     .schedule .axis,
     .schedule .taskband,
     .schedule .eventrow,
-    .schedule .reqrow{
+    .schedule .reqrow,
+    .schedule .resource{
       height:20px;
       font-size:10px;
     }
@@ -572,6 +633,7 @@
         <option value="EDD">EDD — non-preemptive, earliest absolute due date</option>
         <option value="EDF">EDF — preemptive, earliest absolute deadline</option>
         <option value="RMS">RMS — preemptive, shortest period first</option>
+        <option value="RMS_RESOURCE">RMS with Resources</option>
       </select>
     </div>
 
@@ -580,7 +642,7 @@
       <input id="horizon" type="number" min="1" max="300" value="60">
     </div>
 
-    <div class="control-box">
+    <div class="control-box" id="samePeriodBox">
       <label for="samePeriod">Period</label>
       <select id="samePeriod">
         <option value="deadline" selected>period = deadline</option>
@@ -599,8 +661,10 @@
       <tr>
         <th>Task</th>
         <th>Execution time<br>Δt<sub>exec</sub></th>
-        <th>Relative deadline<br>Δt<sub>dead</sub></th>
+        <th class="normalDeadlineCol">Relative deadline<br>Δt<sub>dead</sub></th>
         <th class="periodCol">Period<br>Δt<sub>per</sub></th>
+        <th class="resourceOnly">Allocate R after<br>&Delta;t<sub>allocR</sub></th>
+        <th class="resourceOnly">Use R for<br>&Delta;t<sub>useR</sub></th>
       </tr>
     </thead>
     <tbody id="taskBody"></tbody>
@@ -613,7 +677,7 @@
     <button onclick="showSolution()">Show solution</button>
     <button onclick="showMySolution()">My solution</button>
     <button onclick="compareSolution()">Compare my solution</button>
-    <button onclick="clearCpu()">Clear CPU row</button>
+    <button onclick="clearScheduleRows()">Clear CPU row</button>
     <button onclick="hideControls()">Hide controls for screenshot</button>
     <button onclick="window.print()">Print / Save PDF</button>
   </div>
@@ -638,9 +702,13 @@
   <br><b>Preset note:</b> presets are temporary. Reloading or refreshing the page deletes all presets, so every user starts fresh.
 </div>
 
+<div id="resourcePalette" class="resource-palette" style="display:none"></div>
+
 <div class="schedule-wrapper">
   <div id="scheduleArea"></div>
 </div>
+
+<section id="resourceReport" class="resource-report" style="display:none"></section>
 
 <div class="show-controls-after">
   <button onclick="showControls()">Show controls</button>
@@ -657,7 +725,9 @@ let presetsMemory = {};
 let tasks = [];
 let jobs = [];
 let userTimeline = [];
+let userResourceTimeline = [];
 let activeTask = 1;
+let activeTool = {type:"task", taskId:1};
 let showSolutionMode = false;
 let compareMode = false;
 
@@ -670,18 +740,30 @@ function superscript(n){
   return String(n).split("").map(c => map[c] || c).join("");
 }
 
-function addTask(exec=2, deadline=10, period=null){
+function isResourceMode(){
+  return document.getElementById("algorithm").value === "RMS_RESOURCE";
+}
+
+function getValidationMessage(){
+  return isResourceMode()
+    ? "Each task needs C >= 1, P >= 1, A >= 0, U >= 0, and A + U <= C."
+    : "Every task needs positive execution, deadline, and period values.";
+}
+
+function addTask(exec=2, deadline=10, period=null, resourceAlloc=0, resourceUse=0){
   const body = document.getElementById("taskBody");
   const idx = body.children.length + 1;
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td><b>T${superscript(idx)}</b></td>
     <td><input type="number" min="1" value="${exec}" class="exec"></td>
-    <td><input type="number" min="1" value="${deadline}" class="deadline"></td>
+    <td class="normalDeadlineCol"><input type="number" min="1" value="${deadline}" class="deadline"></td>
     <td class="periodCol"><input type="number" min="1" value="${period || deadline}" class="period"></td>
+    <td class="resourceOnly"><input type="number" min="0" value="${resourceAlloc}" class="resourceAlloc"></td>
+    <td class="resourceOnly"><input type="number" min="0" value="${resourceUse}" class="resourceUse"></td>
   `;
   body.appendChild(tr);
-  updatePeriodVisibility();
+  updateModeVisibility();
 }
 
 function removeTask(){
@@ -692,67 +774,163 @@ function removeTask(){
   }
 }
 
-function updatePeriodVisibility(){
+function updateModeVisibility(){
+  const resourceMode = isResourceMode();
   const custom = document.getElementById("samePeriod").value === "custom";
-  document.querySelectorAll(".periodCol").forEach(el => el.style.display = custom ? "" : "none");
+
+  document.querySelectorAll(".resourceOnly").forEach(el => {
+    el.style.display = resourceMode ? "" : "none";
+  });
+  document.querySelectorAll(".normalDeadlineCol").forEach(el => {
+    el.style.display = resourceMode ? "none" : "";
+  });
+  document.querySelectorAll(".periodCol").forEach(el => {
+    el.style.display = resourceMode || custom ? "" : "none";
+  });
+  document.getElementById("samePeriodBox").style.display = resourceMode ? "none" : "";
+  document.getElementById("resourcePalette").style.display = resourceMode ? "flex" : "none";
+  document.getElementById("resourceReport").style.display = tasks.length ? "" : "none";
 }
 
-document.getElementById("samePeriod").addEventListener("change", updatePeriodVisibility);
+document.getElementById("algorithm").addEventListener("change", () => {
+  updateModeVisibility();
+  buildEmptyTemplate();
+});
+
+function syncImplicitPeriods(){
+  if(document.getElementById("samePeriod").value !== "deadline") return;
+
+  document.querySelectorAll("#taskBody tr").forEach(row => {
+    row.querySelector(".period").value =
+      row.querySelector(".deadline").value;
+  });
+}
+
+document.getElementById("samePeriod").addEventListener("change", () => {
+  syncImplicitPeriods();
+  updateModeVisibility();
+});
+
+document.getElementById("taskBody").addEventListener("input", event => {
+  if(event.target.matches(".deadline")){
+    syncImplicitPeriods();
+  }
+});
 
 function readTasks(){
+  const resourceMode = isResourceMode();
   const custom = document.getElementById("samePeriod").value === "custom";
   const rows = [...document.querySelectorAll("#taskBody tr")];
   const parsed = rows.map((tr, i) => {
     const exec = parseInt(tr.querySelector(".exec").value, 10);
-    const deadline = parseInt(tr.querySelector(".deadline").value, 10);
-    const period = custom ? parseInt(tr.querySelector(".period").value, 10) : deadline;
-    return {id:i+1, exec, deadline, period};
+    const period = parseInt(tr.querySelector(".period").value, 10);
+    const deadline = resourceMode
+      ? period
+      : parseInt(tr.querySelector(".deadline").value, 10);
+    const resourceAlloc = resourceMode
+      ? parseInt(tr.querySelector(".resourceAlloc").value, 10)
+      : 0;
+    const resourceUse = resourceMode
+      ? parseInt(tr.querySelector(".resourceUse").value, 10)
+      : 0;
+    return {
+      id:i+1,
+      exec,
+      deadline,
+      period: resourceMode ? period : (custom ? period : deadline),
+      resourceAlloc,
+      resourceUse,
+    };
   });
 
-  return parsed.every(task =>
-    task.exec > 0 &&
-    task.deadline > 0 &&
-    task.period > 0
-  ) ? parsed : null;
+  return parsed.every(task => {
+    const validBase =
+      Number.isInteger(task.exec) && task.exec > 0 &&
+      Number.isInteger(task.deadline) && task.deadline > 0 &&
+      Number.isInteger(task.period) && task.period > 0;
+
+    const validResource =
+      !resourceMode ||
+      (
+        Number.isInteger(task.resourceAlloc) &&
+        Number.isInteger(task.resourceUse) &&
+        task.resourceAlloc >= 0 &&
+        task.resourceUse >= 0 &&
+        task.resourceAlloc + task.resourceUse <= task.exec
+      );
+
+    return validBase && validResource;
+  }) ? parsed : null;
 }
 
 function writeTasksToInputs(taskList){
   const body = document.getElementById("taskBody");
   body.innerHTML = "";
   for(const t of taskList){
-    addTask(t.exec, t.deadline, t.period);
+    addTask(
+      t.exec,
+      t.deadline,
+      t.period,
+      t.resourceAlloc || 0,
+      t.resourceUse || 0,
+    );
   }
-  updatePeriodVisibility();
+  updateModeVisibility();
+}
+
+function makeReleaseSequence(task, horizon, deadline, extraFields={}){
+  const jobs = [];
+  let jobNo = 0;
+  for(let req = 0; req <= horizon; req += task.period){
+    jobs.push({
+      taskId:task.id,
+      jobNo,
+      req,
+      absDeadline:req + deadline,
+      remaining:task.exec,
+      exec:task.exec,
+      completed:false,
+      start:null,
+      completion:null,
+      ...extraFields,
+    });
+    jobNo++;
+  }
+  return jobs;
+}
+
+function getFailedJobsAtTime(jobList, time){
+  return jobList.filter(job => !job.completed && job.absDeadline === time);
+}
+
+function makeScheduleResult(base, failureAt=null, failedJobs=[]){
+  return {
+    ...base,
+    failureAt,
+    failedJobs,
+  };
 }
 
 function makeJobs(taskList, horizon){
   const js = [];
   for(const t of taskList){
-    let k = 0;
-    for(let r = 0; r < horizon; r += t.period){
-      js.push({
-        taskId:t.id,
-        jobNo:k,
-        req:r,
-        absDeadline:r + t.deadline,
-        remaining:t.exec,
-        exec:t.exec,
-        completed:false,
-        start:null,
-        completion:null
-      });
-      k++;
-    }
+    js.push(...makeReleaseSequence(t, horizon, t.deadline));
   }
   return js;
 }
 
 function scheduleEDD(taskList, horizon){
   const js = makeJobs(taskList, horizon);
-  const timeline = Array(horizon).fill(null);
+  const slotCount = getSlotCount(horizon);
+  const timeline = Array(slotCount).fill(null);
   let current = null;
 
-  for(let time=0; time<horizon; time++){
+  for(let time=0; time<slotCount; time++){
+    const failedJobs = getFailedJobsAtTime(js, time);
+    if(failedJobs.length){
+      return makeScheduleResult({timeline, jobs:js}, time, failedJobs);
+    }
+
     if(!(current && current.remaining > 0)){
       current = js
         .filter(j => !j.completed && j.req <= time && j.remaining > 0)
@@ -775,14 +953,22 @@ function scheduleEDD(taskList, horizon){
       }
     }
   }
-  return {timeline, jobs:js};
+  const endTime = getSlotCount(horizon);
+  const failedJobs = getFailedJobsAtTime(js, endTime);
+  return makeScheduleResult({timeline, jobs:js}, failedJobs.length ? endTime : null, failedJobs);
 }
 
 function scheduleEDF(taskList, horizon){
   const js = makeJobs(taskList, horizon);
-  const timeline = Array(horizon).fill(null);
+  const slotCount = getSlotCount(horizon);
+  const timeline = Array(slotCount).fill(null);
 
-  for(let time=0; time<horizon; time++){
+  for(let time=0; time<slotCount; time++){
+    const failedJobs = getFailedJobsAtTime(js, time);
+    if(failedJobs.length){
+      return makeScheduleResult({timeline, jobs:js}, time, failedJobs);
+    }
+
     const current = js
       .filter(j => !j.completed && j.req <= time && j.remaining > 0)
       .sort((a,b) =>
@@ -801,16 +987,23 @@ function scheduleEDF(taskList, horizon){
       }
     }
   }
-  return {timeline, jobs:js};
+  const endTime = getSlotCount(horizon);
+  const failedJobs = getFailedJobsAtTime(js, endTime);
+  return makeScheduleResult({timeline, jobs:js}, failedJobs.length ? endTime : null, failedJobs);
 }
 
 function scheduleRMS(taskList, horizon){
-  const rmsTasks = taskList.map(task => ({...task, deadline: task.period}));
-  const js = makeJobs(rmsTasks, horizon);
-  const timeline = Array(horizon).fill(null);
-  const periodByTaskId = new Map(rmsTasks.map(task => [task.id, task.period]));
+  const js = makeJobs(taskList, horizon);
+  const slotCount = getSlotCount(horizon);
+  const timeline = Array(slotCount).fill(null);
+  const periodByTaskId = new Map(taskList.map(task => [task.id, task.period]));
 
-  for(let time=0; time<horizon; time++){
+  for(let time=0; time<slotCount; time++){
+    const failedJobs = getFailedJobsAtTime(js, time);
+    if(failedJobs.length){
+      return makeScheduleResult({timeline, jobs:js}, time, failedJobs);
+    }
+
     const current = js
       .filter(j => !j.completed && j.req <= time && j.remaining > 0)
       .sort((a,b) =>
@@ -829,7 +1022,154 @@ function scheduleRMS(taskList, horizon){
       }
     }
   }
-  return {timeline, jobs:js};
+  const endTime = getSlotCount(horizon);
+  const failedJobs = getFailedJobsAtTime(js, endTime);
+  return makeScheduleResult({timeline, jobs:js}, failedJobs.length ? endTime : null, failedJobs);
+}
+
+function makeResourceJobs(taskList, horizon){
+  const js = [];
+  for(const task of taskList){
+    js.push(...makeReleaseSequence(task, horizon, task.deadline, {
+      executedCpu:0,
+      resourceAlloc:task.resourceAlloc || 0,
+      resourceUse:task.resourceUse || 0,
+      resourceUsedCpu:0,
+      blockedByOwnerKey:null,
+    }));
+  }
+  return js;
+}
+
+function scheduleRMSWithResources(taskList, horizon){
+  const rmsTasks = taskList.map(task => ({
+    ...task,
+    resourceAlloc:task.resourceAlloc || 0,
+    resourceUse:task.resourceUse || 0,
+  }));
+  const jobs = makeResourceJobs(rmsTasks, horizon);
+  const slotCount = getSlotCount(horizon);
+  const timeline = Array(slotCount).fill(null);
+  const resourceTimeline = Array(slotCount).fill(null);
+  const conflicts = [];
+  const priorityOrder = [...rmsTasks]
+    .sort((a, b) => a.period - b.period || a.id - b.id)
+    .map(task => task.id);
+  const periodByTaskId = new Map(rmsTasks.map(task => [task.id, task.period]));
+  const utilization = rmsTasks.reduce((sum, task) => sum + (task.exec / task.period), 0);
+  const utilizationBound = rmsTasks.length
+    ? rmsTasks.length * (2 ** (1 / rmsTasks.length) - 1)
+    : 0;
+  let resourceOwner = null;
+
+  for(let time = 0; time < slotCount; time++){
+    const failedJobs = getFailedJobsAtTime(jobs, time);
+    if(failedJobs.length){
+      return makeScheduleResult({
+        timeline,
+        resourceTimeline,
+        jobs,
+        conflicts,
+        priorityOrder,
+        utilization,
+        utilizationBound,
+      }, time, failedJobs);
+    }
+
+    const ready = jobs
+      .filter(job => !job.completed && job.req <= time && job.remaining > 0)
+      .sort((a, b) =>
+        periodByTaskId.get(a.taskId) - periodByTaskId.get(b.taskId) ||
+        a.req - b.req ||
+        a.taskId - b.taskId ||
+        a.jobNo - b.jobNo
+      );
+
+    let current = null;
+    for(const job of ready){
+      const needsResourceNow =
+        job.resourceUse > 0 &&
+        job.executedCpu >= job.resourceAlloc &&
+        job.resourceUsedCpu < job.resourceUse;
+
+      if(!needsResourceNow){
+        current = job;
+        break;
+      }
+
+      if(resourceOwner === null || resourceOwner === job){
+        current = job;
+        break;
+      }
+
+      const ownerKey = `${resourceOwner.taskId}:${resourceOwner.jobNo}`;
+      if(job.blockedByOwnerKey !== ownerKey){
+        conflicts.push({
+          time,
+          blockedTaskId:job.taskId,
+          blockedJobNo:job.jobNo,
+          ownerTaskId:resourceOwner.taskId,
+          ownerJobNo:resourceOwner.jobNo,
+        });
+        job.blockedByOwnerKey = ownerKey;
+      }
+    }
+
+    if(current){
+      current.blockedByOwnerKey = null;
+
+      const needsResourceNow =
+        current.resourceUse > 0 &&
+        current.executedCpu >= current.resourceAlloc &&
+        current.resourceUsedCpu < current.resourceUse;
+
+      if(needsResourceNow && resourceOwner === null){
+        resourceOwner = current;
+      }
+
+      if(resourceOwner){
+        resourceTimeline[time] = resourceOwner.taskId;
+      }
+
+      if(current.start === null){
+        current.start = time;
+      }
+
+      timeline[time] = current.taskId;
+      current.remaining--;
+      current.executedCpu++;
+
+      if(resourceOwner === current && current.resourceUsedCpu < current.resourceUse){
+        current.resourceUsedCpu++;
+      }
+
+      if(current.remaining === 0){
+        current.completed = true;
+        current.completion = time + 1;
+      }
+
+      if(
+        resourceOwner === current &&
+        (current.resourceUse === 0 || current.resourceUsedCpu >= current.resourceUse)
+      ){
+        resourceOwner = null;
+      }
+    } else if(resourceOwner){
+      resourceTimeline[time] = resourceOwner.taskId;
+    }
+  }
+
+  const endTime = getSlotCount(horizon);
+  const failedJobs = getFailedJobsAtTime(jobs, endTime);
+  return makeScheduleResult({
+    timeline,
+    resourceTimeline,
+    jobs,
+    conflicts,
+    priorityOrder,
+    utilization,
+    utilizationBound,
+  }, failedJobs.length ? endTime : null, failedJobs);
 }
 
 function computeSolution(){
@@ -837,6 +1177,9 @@ function computeSolution(){
   const algorithm = document.getElementById("algorithm").value;
   if(algorithm === "EDD") return scheduleEDD(tasks, horizon);
   if(algorithm === "RMS") return scheduleRMS(tasks, horizon);
+  if(algorithm === "RMS_RESOURCE"){
+    return scheduleRMSWithResources(tasks, horizon);
+  }
   return scheduleEDF(tasks, horizon);
 }
 
@@ -844,35 +1187,48 @@ function detectMisses(js, horizon){
   return js.filter(j => j.absDeadline <= horizon && (!j.completed || j.completion > j.absDeadline));
 }
 
+function getSlotCount(horizon){
+  return horizon + 1;
+}
+
 function getHorizon(){
-  return parseInt(document.getElementById("horizon").value, 10) || 60;
+  const parsed = parseInt(document.getElementById("horizon").value, 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 300 ? parsed : 60;
 }
 
 function syncProblemFromInputs(){
   const currentTasks = readTasks();
 
   if(!currentTasks || !currentTasks.length){
-    setMessage("Every task needs positive execution, deadline, and period values.");
+    setMessage(getValidationMessage());
     return false;
   }
 
   tasks = currentTasks;
-  jobs = makeJobs(tasks, getHorizon());
+  jobs = isResourceMode()
+    ? makeResourceJobs(tasks, getHorizon())
+    : makeJobs(tasks, getHorizon());
   return true;
 }
 
 function buildEmptyTemplate(){
   const horizon = getHorizon();
+  const slotCount = getSlotCount(horizon);
 
   if(!syncProblemFromInputs()) return;
-  userTimeline = Array(horizon).fill(null);
+  userTimeline = Array(slotCount).fill(null);
+  userResourceTimeline = Array(slotCount).fill(null);
   showSolutionMode = false;
   compareMode = false;
   reqMark.clear();
   dBang.clear();
 
   render();
-  setMessage("Empty template generated. Select a task from Res. Then click or type into CPU cells.");
+  setMessage(
+    isResourceMode()
+      ? "Empty template generated. Select a task above the schedule. Then edit CPU and Res. cells."
+      : "Empty template generated. Select a task from Res. Then click or type into CPU cells."
+  );
 }
 
 function showSolution(){
@@ -881,8 +1237,21 @@ function showSolution(){
   compareMode = false;
   render();
   const sol = computeSolution();
-  const misses = detectMisses(sol.jobs, getHorizon());
-  setMessage(misses.length ? "Solution shown. Click My solution to return. Deadline miss in computed schedule: " + misses.map(j => `T${j.taskId} at t=${j.absDeadline}`).join("; ") : "Solution shown. Click My solution to return. No deadline miss detected inside the shown horizon.");
+  const stopTime = sol.failureAt ?? getHorizon();
+  const misses = detectMisses(sol.jobs, stopTime);
+  if(isResourceMode()){
+    const conflictLabel = `${sol.conflicts.length} resource conflict${sol.conflicts.length === 1 ? "" : "s"}`;
+    const missLabel = misses.length
+      ? `${misses.length} deadline miss${misses.length === 1 ? "" : "es"}; scheduling stopped at t=${stopTime}`
+      : `no deadline miss through t=${getHorizon()}`;
+    setMessage(`Solution shown. ${conflictLabel}; ${missLabel}.`);
+    return;
+  }
+  setMessage(
+    misses.length
+      ? "Solution shown. Click My solution to return. Deadline miss in computed schedule: " + misses.map(j => `T${j.taskId} at t=${j.absDeadline}`).join("; ") + `. Scheduling stopped at t=${stopTime}.`
+      : "Solution shown. Click My solution to return. No deadline miss detected inside the shown horizon."
+  );
 }
 
 function compareSolution(){
@@ -899,11 +1268,24 @@ function compareSolution(){
   compareMode = true;
   render();
 
-  const sol = computeSolution().timeline;
+  const computed = computeSolution();
+  const sol = computed.timeline;
+  const compareLimit = computed.failureAt ?? sol.length;
   let correct = 0, wrong = 0;
-  for(let i=0; i<sol.length; i++){
-    if((userTimeline[i] || null) === (sol[i] || null)) correct++;
+  for(let i=0; i<compareLimit; i++){
+    if((userTimeline[i] ?? null) === (sol[i] ?? null)) correct++;
     else wrong++;
+  }
+  if(isResourceMode()){
+    const resourceSolution = computed.resourceTimeline;
+    let resourceCorrect = 0;
+    let resourceWrong = 0;
+    for(let i=0; i<compareLimit; i++){
+      if((userResourceTimeline[i] ?? null) === (resourceSolution[i] ?? null)) resourceCorrect++;
+      else resourceWrong++;
+    }
+    setMessage(`Compare result: CPU: ${correct} correct, ${wrong} wrong. Resource: ${resourceCorrect} correct, ${resourceWrong} wrong. Click Compare my solution again to remove the highlight.`);
+    return;
   }
   setMessage(`Compare result: ${correct} correct cells, ${wrong} wrong cells. Click Compare my solution again to remove the highlight.`);
 }
@@ -915,18 +1297,51 @@ function showMySolution(){
   setMessage("Your solution is shown again.");
 }
 
-function clearCpu(){
-  const horizon = getHorizon();
-  userTimeline = Array(horizon).fill(null);
+function clearScheduleRows(){
+  const slotCount = getSlotCount(getHorizon());
+  userTimeline = Array(slotCount).fill(null);
+  if(isResourceMode()){
+    userResourceTimeline = Array(slotCount).fill(null);
+  }
   showSolutionMode = false;
   compareMode = false;
   render();
-  setMessage("CPU row cleared. D/Req progress markers kept.");
+  setMessage(
+    isResourceMode()
+      ? "CPU and resource rows cleared. D/Req progress markers kept."
+      : "CPU row cleared. D/Req progress markers kept."
+  );
+}
+
+function normalizeActiveSelection(){
+  const fallbackTaskId = Math.max(1, tasks.length || 1);
+
+  if(!Number.isInteger(activeTask) || activeTask < 1 || activeTask > tasks.length){
+    activeTask = fallbackTaskId;
+  }
+
+  if(activeTool.type === "task"){
+    if(
+      !Number.isInteger(activeTool.taskId) ||
+      activeTool.taskId < 1 ||
+      activeTool.taskId > tasks.length
+    ){
+      activeTool = {type:"task", taskId:activeTask};
+    }
+  }
 }
 
 function setActiveTask(id){
   activeTask = id;
+  activeTool = {type:"task", taskId:id};
   document.getElementById("activeTaskText").textContent = `Task ${id}`;
+  showSolutionMode = false;
+  render();
+}
+
+function setIdleTool(){
+  activeTool = {type:"idle"};
+  document.getElementById("activeTaskText").textContent = "Idle / erase";
   showSolutionMode = false;
   render();
 }
@@ -951,14 +1366,38 @@ function cpuCellText(id){
   return id ? String(id) : "";
 }
 
+function getDeadlineCellMarker(task, taskJobs, time, hasBang){
+  const deadlineJob = taskJobs.find(job => job.absDeadline === time);
+
+  if(deadlineJob){
+    return {
+      text:`D${deadlineJob.jobNo}${hasBang ? "!" : ""}`,
+      colored:true,
+    };
+  }
+
+  if(time < task.exec){
+    return {text:String(task.id), colored:true};
+  }
+
+  if(hasBang){
+    return {text:"!", colored:true};
+  }
+
+  return {text:"", colored:false};
+}
+
 function toggleCpu(time){
   if(showSolutionMode) showSolutionMode = false;
   compareMode = false;
 
-  if(userTimeline[time] === activeTask){
+  const selectedTask = isResourceMode() ? activeTool.taskId : activeTask;
+  if(isResourceMode() && activeTool.type === "idle"){
+    userTimeline[time] = null;
+  } else if(userTimeline[time] === selectedTask){
     userTimeline[time] = null;
   } else {
-    userTimeline[time] = activeTask;
+    userTimeline[time] = selectedTask;
   }
   render();
 }
@@ -966,11 +1405,15 @@ function toggleCpu(time){
 function handleCpuKey(event, time){
   const key = event.key;
 
-  if(/^[1-6]$/.test(key)){
+  if(/^\d$/.test(key)){
     event.preventDefault();
     const n = parseInt(key, 10);
+    if(n < 1 || n > tasks.length){
+      return;
+    }
     userTimeline[time] = n;
     activeTask = n;
+    activeTool = {type:"task", taskId:n};
     showSolutionMode = false;
     compareMode = false;
     render();
@@ -1008,6 +1451,21 @@ function focusCpu(time){
   }, 0);
 }
 
+function toggleResource(time){
+  if(!isResourceMode()) return;
+  if(showSolutionMode) showSolutionMode = false;
+  compareMode = false;
+
+  if(activeTool.type === "idle"){
+    userResourceTimeline[time] = null;
+  } else {
+    const selectedTask = activeTool.taskId;
+    userResourceTimeline[time] =
+      userResourceTimeline[time] === selectedTask ? null : selectedTask;
+  }
+  render();
+}
+
 function toggleReqMark(taskId, time){
   const key = `${taskId}:${time}`;
   if(reqMark.has(key)) reqMark.delete(key);
@@ -1017,8 +1475,10 @@ function toggleReqMark(taskId, time){
 
 function toggleReqMarker(taskId, time){
   activeTask = taskId;
+  activeTool = {type:"task", taskId};
   document.getElementById("activeTaskText").textContent = `Task ${taskId}`;
   showSolutionMode = false;
+  compareMode = false;
 
   const key = `${taskId}:${time}`;
   if(reqMark.has(key)) reqMark.delete(key);
@@ -1034,18 +1494,43 @@ function toggleDeadlineBang(taskId, time){
   render();
 }
 
+function snapshotManualState(timeline, resourceTimeline, tool){
+  return {
+    userTimeline:[...timeline],
+    userResourceTimeline:[...resourceTimeline],
+    activeTool:{...tool},
+  };
+}
+
+function groupConflictsByTime(conflicts){
+  const grouped = new Map();
+  for(const conflict of conflicts){
+    const atTime = grouped.get(conflict.time) || [];
+    atTime.push(conflict);
+    grouped.set(conflict.time, atTime);
+  }
+  return grouped;
+}
+
 function getPresetData(){
   const currentTasks = readTasks();
   if(!currentTasks || !currentTasks.length) return null;
+  const manualState = snapshotManualState(
+    userTimeline,
+    userResourceTimeline,
+    activeTool,
+  );
 
   return {
-    version: 3,
+    version: 5,
     algorithm: document.getElementById("algorithm").value,
     horizon: getHorizon(),
     samePeriod: document.getElementById("samePeriod").value,
     tasks: currentTasks,
-    userTimeline,
+    userTimeline: manualState.userTimeline,
+    userResourceTimeline: manualState.userResourceTimeline,
     activeTask,
+    activeTool: manualState.activeTool,
     reqMark: [...reqMark],
     dBang: [...dBang]
   };
@@ -1075,7 +1560,7 @@ function refreshPresetList(){
 function savePreset(){
   const presetData = getPresetData();
   if(!presetData){
-    setMessage("Every task needs positive execution, deadline, and period values.");
+    setMessage(getValidationMessage());
     return;
   }
 
@@ -1112,13 +1597,26 @@ function loadPreset(){
   writeTasksToInputs(data.tasks || []);
 
   tasks = readTasks();
-  jobs = makeJobs(tasks, getHorizon());
-  userTimeline = Array(getHorizon()).fill(null);
+  jobs = isResourceMode()
+    ? makeResourceJobs(tasks, getHorizon())
+    : makeJobs(tasks, getHorizon());
+  const slotCount = getSlotCount(getHorizon());
+  userTimeline = Array(slotCount).fill(null);
   (data.userTimeline || []).forEach((v,i) => {
     if(i < userTimeline.length) userTimeline[i] = v;
   });
+  userResourceTimeline = Array(slotCount).fill(null);
+  (data.userResourceTimeline || []).forEach((value, index) => {
+    if(index < userResourceTimeline.length){
+      userResourceTimeline[index] = value;
+    }
+  });
 
   activeTask = data.activeTask || 1;
+  activeTool = data.activeTool || {
+    type:"task",
+    taskId:data.activeTask || 1,
+  };
   reqMark = new Set(data.reqMark || []);
   dBang = new Set(data.dBang || []);
   showSolutionMode = false;
@@ -1143,14 +1641,178 @@ function deletePreset(){
   setMessage(`Preset deleted: ${name}`);
 }
 
+function renderResourcePalette(){
+  const palette = document.getElementById("resourcePalette");
+  if(!isResourceMode()){
+    palette.innerHTML = "";
+    return;
+  }
+
+  const taskButtons = tasks.map(task => {
+    const selected =
+      activeTool.type === "task" && activeTool.taskId === task.id
+        ? " selected"
+        : "";
+    const color = colors[(task.id - 1) % colors.length];
+    return `<button class="${color}${selected}" onclick="setActiveTask(${task.id})">${task.id}</button>`;
+  }).join("");
+  const idleSelected = activeTool.type === "idle" ? " selected" : "";
+
+  palette.innerHTML =
+    `<span>Select:</span>${taskButtons}<button class="${idleSelected}" onclick="setIdleTool()">Idle / erase</button>`;
+}
+
+function formatNumber(value){
+  return Number(value).toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+function formatJob(taskId, jobNo){
+  return `T${taskId} job ${jobNo}`;
+}
+
+function escapeHtml(text){
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function buildAnalysisReportHtml(solution, algorithm, taskList, horizon){
+  if(!taskList.length) return "";
+
+  const stopTime = solution.failureAt ?? horizon;
+  const misses = detectMisses(solution.jobs, stopTime);
+  const utilization = typeof solution.utilization === "number"
+    ? solution.utilization
+    : taskList.reduce((sum, task) => sum + (task.exec / task.period), 0);
+  const utilizationTerms = taskList.map(task => `${task.exec}/${task.period}`).join(" + ");
+  const stopText = solution.failureAt !== null
+    ? `<p><b>Scheduling stopped at t = ${solution.failureAt}</b> after the first missed deadline.</p>`
+    : `<p><b>Scheduling completed through t = ${horizon}</b> without an earlier stop.</p>`;
+  const missItems = misses.length
+    ? `<ul>${misses.map(job => {
+      if(job.completed){
+        return `<li>${escapeHtml(formatJob(job.taskId, job.jobNo))}: deadline t = ${job.absDeadline}, completion t = ${job.completion}, late by ${job.completion - job.absDeadline}.</li>`;
+      }
+      return `<li>${escapeHtml(formatJob(job.taskId, job.jobNo))}: deadline t = ${job.absDeadline}, incomplete when scheduling stopped.</li>`;
+    }).join("")}</ul>`
+    : `<p>No deadline miss observed through t = ${stopTime}.</p>`;
+
+  if(algorithm === "EDD"){
+    return `
+      <h2>EDD analysis</h2>
+      <p><b>Rule</b>: non-preemptive, earliest absolute deadline among ready jobs.</p>
+      <p><b>CPU utilization</b>: U = ${escapeHtml(utilizationTerms)} = ${formatNumber(utilization)}</p>
+      ${stopText}
+      <p><b>Deadline status</b></p>
+      ${missItems}
+    `;
+  }
+
+  if(algorithm === "EDF"){
+    const implicitDeadline = taskList.every(task => task.deadline === task.period);
+    const loadText = implicitDeadline
+      ? `<p><b>EDF CPU-load test U &lt;= 1</b>: ${utilization <= 1 ? "passed" : "failed"}</p>`
+      : `<p><b>EDF CPU-load note</b>: deadlines are custom, so U &lt;= 1 is not a complete schedulability proof here.</p>`;
+    return `
+      <h2>EDF analysis</h2>
+      <p><b>Rule</b>: preemptive, earliest absolute deadline among ready jobs.</p>
+      <p><b>CPU utilization</b>: U = ${escapeHtml(utilizationTerms)} = ${formatNumber(utilization)}</p>
+      ${loadText}
+      ${stopText}
+      <p><b>Deadline status</b></p>
+      ${missItems}
+    `;
+  }
+
+  if(algorithm === "RMS"){
+    const priorityOrder = [...taskList]
+      .sort((a, b) => a.period - b.period || a.id - b.id)
+      .map(task => `T${task.id}`)
+      .join(" > ");
+    const utilizationBound = taskList.length
+      ? taskList.length * (2 ** (1 / taskList.length) - 1)
+      : 0;
+    return `
+      <h2>RMS analysis</h2>
+      <p><b>Rule</b>: preemptive, fixed priority by shortest period.</p>
+      <p><b>Priority order</b>: ${escapeHtml(priorityOrder)}</p>
+      <p><b>CPU utilization</b>: U = ${escapeHtml(utilizationTerms)} = ${formatNumber(utilization)}</p>
+      <p><b>CPU-only RMS bound U &lt;= ${formatNumber(utilizationBound)}</b>: ${utilization <= utilizationBound ? "passed" : "failed"}</p>
+      ${stopText}
+      <p><b>Deadline status</b></p>
+      ${missItems}
+    `;
+  }
+
+  const priorityText = solution.priorityOrder.map(taskId => `T${taskId}`).join(" > ");
+  const loadPass = solution.utilization <= 1;
+  const boundPass = solution.utilization <= solution.utilizationBound;
+  const conflictItems = solution.conflicts.length
+    ? `<ul>${solution.conflicts.map(conflict =>
+      `<li>t = ${conflict.time}: ${escapeHtml(formatJob(conflict.blockedTaskId, conflict.blockedJobNo))} requested R, but R was held by ${escapeHtml(formatJob(conflict.ownerTaskId, conflict.ownerJobNo))}.</li>`
+    ).join("")}</ul>`
+    : `<p>No resource conflict observed through t = ${stopTime}.</p>`;
+
+  return `
+    <h2>RMS with Resources analysis</h2>
+    <p><b>Rule</b>: fixed RMS priorities plus one shared resource R with blocking.</p>
+    <p><b>Priority order</b>: ${escapeHtml(priorityText)}</p>
+    <p><b>CPU utilization</b>: U = ${escapeHtml(utilizationTerms)} = ${formatNumber(utilization)}</p>
+    <p><b>Necessary CPU-load test U &lt;= 1</b>: ${loadPass ? "passed" : "failed"}</p>
+    <p><b>CPU-only RMS bound U &lt;= ${formatNumber(solution.utilizationBound)}</b>: ${boundPass ? "passed" : "failed"}</p>
+    <p>These utilization tests ignore blocking and priority inversion.</p>
+    ${stopText}
+    <p><b>Resource conflicts</b></p>
+    ${conflictItems}
+    <p><b>Deadline status</b></p>
+    ${missItems}
+  `;
+}
+
+function renderAnalysisReport(solution){
+  const report = document.getElementById("resourceReport");
+  if(!tasks.length){
+    report.innerHTML = "";
+    report.style.display = "none";
+    return;
+  }
+  report.style.display = "";
+  report.innerHTML = buildAnalysisReportHtml(
+    solution,
+    document.getElementById("algorithm").value,
+    tasks,
+    getHorizon(),
+  );
+}
+
 function render(){
   const horizon = getHorizon();
+  const slotCount = getSlotCount(horizon);
   const minTaskRows = Math.max(4, tasks.length);
-  const solution = tasks.length ? computeSolution() : {timeline:Array(horizon).fill(null), jobs:[]};
+  normalizeActiveSelection();
+  const solution = tasks.length
+    ? computeSolution()
+    : {
+        timeline:Array(slotCount).fill(null),
+        resourceTimeline:Array(slotCount).fill(null),
+        jobs:[],
+        conflicts:[],
+        priorityOrder:[],
+        utilization:0,
+        utilizationBound:0,
+      };
   const displayTimeline = showSolutionMode ? solution.timeline : userTimeline;
+  const solutionResourceTimeline = solution.resourceTimeline || Array(getSlotCount(horizon)).fill(null);
+  const displayResourceTimeline = showSolutionMode ? solutionResourceTimeline : userResourceTimeline;
   const solutionTimeline = solution.timeline;
+  const compareLimit = solution.failureAt ?? solution.timeline.length;
+  const conflictByTime = groupConflictsByTime(solution.conflicts || []);
 
-  document.getElementById("activeTaskText").textContent = `Task ${activeTask}`;
+  document.getElementById("activeTaskText").textContent =
+    isResourceMode() && activeTool.type === "idle"
+      ? "Idle / erase"
+      : `Task ${activeTask}`;
 
   let html = `<table class="schedule ${showSolutionMode ? "solution-mode" : ""}">`;
 
@@ -1158,12 +1820,31 @@ function render(){
 
   html += `<tr><td class="leftlabel">Res.</td>${leadGap()}`;
   for(let t=0; t<=horizon; t++){
-    if(t < minTaskRows){
-      const id = t + 1;
-      const selected = activeTask === id ? " selected" : "";
-      html += cell(id, `legend ${colors[(id-1)%colors.length]}${selected}`, `onclick="setActiveTask(${id})" title="Select task ${id}"`);
+    if(isResourceMode()){
+      const id = displayResourceTimeline[t];
+      let cls = `resource editable ${id ? colors[(id-1)%colors.length] : ""}`;
+      const conflicts = showSolutionMode ? conflictByTime.get(t) : null;
+      let title = "Click to place selected task in the resource row.";
+      if(compareMode && t < compareLimit){
+        const u = userResourceTimeline[t] ?? null;
+        const s = solutionResourceTimeline[t] ?? null;
+        cls += u === s ? " correct" : " wrong";
+      }
+      if(conflicts && conflicts.length){
+        cls += " conflict";
+        title = conflicts
+          .map(conflict => `T${conflict.blockedTaskId} blocked; R held by T${conflict.ownerTaskId}`)
+          .join(" | ");
+      }
+      html += cell(cpuCellText(id), cls, `tabindex="0" data-resource-time="${t}" onclick="toggleResource(${t})" title="${title}"`);
     } else {
-      html += cell("", "");
+      if(t < minTaskRows){
+        const id = t + 1;
+        const selected = activeTask === id ? " selected" : "";
+        html += cell(id, `legend ${colors[(id-1)%colors.length]}${selected}`, `onclick="setActiveTask(${id})" title="Select task ${id}"`);
+      } else {
+        html += cell("", "");
+      }
     }
   }
   html += `<td class="rightlabel">Res.</td></tr>`;
@@ -1174,19 +1855,14 @@ function render(){
 
   html += `<tr><td class="leftlabel">CPU:</td>${leadGap()}`;
   for(let t=0; t<=horizon; t++){
-    if(t < horizon){
-      const id = displayTimeline[t];
-      let cls = `cpu editable ${id ? colors[(id-1)%colors.length] : ""}`;
-      if(compareMode){
-        const u = userTimeline[t] || null;
-        const s = solutionTimeline[t] || null;
-        if(u === s && u !== null) cls += " correct";
-        else if(u !== s) cls += " wrong";
-      }
-      html += cell(cpuCellText(id), cls, `tabindex="0" data-cpu-time="${t}" onclick="toggleCpu(${t})" onkeydown="handleCpuKey(event, ${t})" title="Click to place selected task. Press 1-6 to type, 0/Delete/Backspace to clear."`);
-    } else {
-      html += cell("", "cpu");
+    const id = displayTimeline[t];
+    let cls = `cpu editable ${id ? colors[(id-1)%colors.length] : ""}`;
+    if(compareMode && t < compareLimit){
+      const u = userTimeline[t] ?? null;
+      const s = solutionTimeline[t] ?? null;
+      cls += u === s ? " correct" : " wrong";
     }
+    html += cell(cpuCellText(id), cls, `tabindex="0" data-cpu-time="${t}" onclick="toggleCpu(${t})" onkeydown="handleCpuKey(event, ${t})" title="Click to place selected task. Press 1-6 to type, 0/Delete/Backspace to clear."`);
   }
   html += `<td class="rightlabel">CPU:</td></tr>`;
 
@@ -1210,17 +1886,14 @@ function render(){
     for(let t=0; t<=horizon; t++){
       let text = "";
       let cls = `eventrow`;
-      if(task && t < task.exec){
-        text = `<span class="instant-marker event-marker">${taskNo}</span>`;
-        cls += ` ${color}`;
-      } else if(task){
-        const dJob = jobs.find(j => j.taskId === taskNo && j.absDeadline === t);
+      if(task){
+        const taskJobs = jobs.filter(j => j.taskId === taskNo);
         const key = `${taskNo}:${t}`;
-        if(dJob){
-          text = `<span class="instant-marker event-marker">D${dJob.jobNo}${dBang.has(key) ? "!" : ""}</span>`;
-          cls += ` ${color}`;
-        } else if(dBang.has(key)){
-          text = `<span class="instant-marker event-marker">!</span>`;
+        const marker = getDeadlineCellMarker(task, taskJobs, t, dBang.has(key));
+        if(marker.text){
+          text = `<span class="instant-marker event-marker">${marker.text}</span>`;
+        }
+        if(marker.colored){
           cls += ` ${color}`;
         }
       }
@@ -1263,6 +1936,8 @@ function render(){
   html += `</table>`;
 
   document.getElementById("scheduleArea").innerHTML = html;
+  renderResourcePalette();
+  renderAnalysisReport(solution);
 }
 
 function hideControls(){
@@ -1291,7 +1966,7 @@ function showControls(){
 addTask(2,10);
 addTask(3,10);
 addTask(4,10);
-updatePeriodVisibility();
+updateModeVisibility();
 refreshPresetList();
 buildEmptyTemplate();
 </script>
